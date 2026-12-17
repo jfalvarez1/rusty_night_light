@@ -105,11 +105,11 @@ Both processes together, on Windows 11 build 26300 with one 2560x1440 display, 2
 
 | State | Private working set | CPU time |
 |---|---|---|
-| Idle, day | 2.66 MB | 0 ms in 60 s |
-| Idle, tinted | 2.82 MB | 16 ms in 120 s |
-| After opening the menu five times | 3.02 MB | 0 ms in 20 s |
-| After using the slider five times as well | 3.16 MB | 31 ms in 20 s |
-| After 40 display changes as well | 3.18 MB | 0 ms in 10 s |
+| Idle, day | 2.69 MB | 0 ms in 60 s |
+| Idle, tinted | 2.79 MB | 0 ms in 120 s |
+| After opening the menu five times | 2.98 MB | 0 ms in 20 s |
+| After using the slider five times as well | 3.11 MB | 0 ms in 20 s |
+| After 40 display changes as well | 3.22 MB | 0 ms in 10 s |
 
 Total working set is higher (about 21 MB idle) because it counts Windows DLLs shared with every other
 program. Windows counts CPU time in steps of about 16 ms, so 0 means less than one step.
