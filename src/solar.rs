@@ -1,4 +1,5 @@
-//! NOAA solar position equations. All times are Unix seconds in UTC.
+//! Sunrise and sunset, from NOAA's solar position equations or fixed local times. All times are Unix
+//! seconds in UTC.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sun {
@@ -11,6 +12,17 @@ pub struct Event {
     pub at: f64,
     pub kind: Sun,
 }
+
+/// Where sunrise and sunset come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Location(f64, f64),
+    /// The same local times every day, in minutes after midnight.
+    Fixed { rise: u32, set: u32 },
+}
+
+/// Seconds to add to a UTC time to get local time at that moment.
+pub type Offset = fn(f64) -> f64;
 
 const DAY: f64 = 86400.0;
 /// Sun's centre at rise and set: 34' of refraction plus a 16' radius, as NOAA uses.
@@ -45,7 +57,21 @@ enum Daytime {
     None,
 }
 
-fn daytime(index: i64, lat: f64, lon: f64) -> Daytime {
+fn daytime(index: i64, source: Source, offset: Offset) -> Daytime {
+    match source {
+        Source::Location(lat, lon) => daytime_at(index, lat, lon),
+        Source::Fixed { rise, set } => {
+            let utc = |minutes: u32| {
+                let local = index as f64 * DAY + minutes as f64 * 60.0;
+                local - offset(local - offset(local))
+            };
+            // A sunset before the sunrise belongs to the next day.
+            Daytime::Between(utc(rise), utc(if set > rise { set } else { set + 24 * 60 }))
+        }
+    }
+}
+
+fn daytime_at(index: i64, lat: f64, lon: f64) -> Daytime {
     let mean_noon = index as f64 * DAY + DAY / 2.0 - lon * 240.0;
     let noon = mean_noon - sun(mean_noon).1;
     let lat = lat.to_radians();
@@ -72,18 +98,26 @@ fn daytime(index: i64, lat: f64, lon: f64) -> Daytime {
     Daytime::Between(solve(-1.0), solve(1.0))
 }
 
-fn days_around(t: f64, lon: f64) -> std::ops::RangeInclusive<i64> {
-    let today = ((t + lon * 240.0) / DAY).floor() as i64;
+fn days_around(t: f64, source: Source, offset: Offset) -> std::ops::RangeInclusive<i64> {
+    let ahead = match source {
+        Source::Location(_, lon) => lon * 240.0,
+        Source::Fixed { .. } => offset(t),
+    };
+    let today = ((t + ahead) / DAY).floor() as i64;
     today - 1..=today + 2
 }
 
 /// 1.0 in full daylight, 0.0 at night, linear across a window centred on each sunrise and sunset.
-pub fn daylight(t: f64, lat: f64, lon: f64, window: f64) -> f64 {
-    days_around(t, lon)
+pub fn daylight(t: f64, source: Source, offset: Offset, window: f64) -> f64 {
+    days_around(t, source, offset)
         .map(|d| {
-            let (rise, set) = match daytime(d, lat, lon) {
+            let (rise, set) = match daytime(d, source, offset) {
                 Daytime::Between(rise, set) => (rise, set),
-                Daytime::AllDay(noon) => (noon - DAY / 2.0 - window, noon + DAY / 2.0 + window),
+                // Solar noon moves by up to 30 s a day, so each day reaches a little into the next.
+                Daytime::AllDay(noon) => {
+                    let half = DAY / 2.0 + window + 60.0;
+                    (noon - half, noon + half)
+                }
                 Daytime::None => return 0.0,
             };
             (((t - rise) / window).min((set - t) / window) + 0.5).clamp(0.0, 1.0)
@@ -92,9 +126,9 @@ pub fn daylight(t: f64, lat: f64, lon: f64, window: f64) -> f64 {
 }
 
 /// Sunrises and sunsets after `t`, soonest first. Empty during polar day or night.
-pub fn upcoming(t: f64, lat: f64, lon: f64) -> Vec<Event> {
-    days_around(t, lon)
-        .filter_map(|d| match daytime(d, lat, lon) {
+pub fn upcoming(t: f64, source: Source, offset: Offset) -> Vec<Event> {
+    days_around(t, source, offset)
+        .filter_map(|d| match daytime(d, source, offset) {
             Daytime::Between(rise, set) => Some((rise, set)),
             _ => None,
         })
@@ -110,6 +144,14 @@ mod tests {
     use super::*;
 
     const WINDOW: f64 = 45.0 * 60.0;
+
+    fn daylight(t: f64, lat: f64, lon: f64, window: f64) -> f64 {
+        super::daylight(t, Source::Location(lat, lon), |_| 0.0, window)
+    }
+
+    fn upcoming(t: f64, lat: f64, lon: f64) -> Vec<Event> {
+        super::upcoming(t, Source::Location(lat, lon), |_| 0.0)
+    }
 
     fn unix(y: i64, m: i64, d: i64, hh: i64, mm: i64) -> f64 {
         let y2 = if m <= 2 { y - 1 } else { y };
@@ -175,6 +217,15 @@ mod tests {
     }
 
     #[test]
+    fn polar_day_has_no_gap_at_midnight_without_a_fade() {
+        let start = unix(2026, 6, 15, 0, 0);
+        for step in 0..(10 * 24 * 720) {
+            let t = start + step as f64 * 5.0;
+            assert_eq!(daylight(t, 69.6492, 18.9553, 0.0), 1.0, "{step}");
+        }
+    }
+
+    #[test]
     fn window_is_centred_on_each_event() {
         for e in upcoming(unix(2026, 12, 17, 0, 0), 40.7128, -74.0060) {
             let at = |dt: f64| daylight(e.at + dt, 40.7128, -74.0060, WINDOW);
@@ -183,6 +234,40 @@ mod tests {
             assert!((at(-WINDOW / 2.0 - 1.0) - before).abs() < 0.001);
             assert!((at(WINDOW / 2.0 + 1.0) - after).abs() < 0.001);
         }
+    }
+
+    const NORMAL: Source = Source::Fixed { rise: 7 * 60, set: 19 * 60 };
+
+    #[test]
+    fn fixed_times_are_local() {
+        let offset: Offset = |_| -6.0 * 3600.0;
+        let noon = unix(2026, 12, 17, 18, 0);
+        let events = super::upcoming(noon, NORMAL, offset);
+        assert_eq!(events[0], Event { at: unix(2026, 12, 18, 1, 0), kind: Sun::Sunset });
+        assert_eq!(events[1], Event { at: unix(2026, 12, 18, 13, 0), kind: Sun::Sunrise });
+        let light = |t| super::daylight(t, NORMAL, offset, WINDOW);
+        assert_eq!((light(noon), light(events[0].at), light(noon + DAY / 2.0)), (1.0, 0.5, 0.0));
+        assert_eq!(light(events[1].at + WINDOW / 2.0), 1.0);
+    }
+
+    #[test]
+    fn fixed_times_follow_daylight_saving() {
+        // US Central goes back an hour on 2026-11-01 at 07:00 UTC.
+        let offset: Offset = |t| if t < 1_793_516_400.0 { -5.0 * 3600.0 } else { -6.0 * 3600.0 };
+        assert_eq!(unix(2026, 11, 1, 7, 0), 1_793_516_400.0);
+        let events = super::upcoming(unix(2026, 10, 31, 20, 0), NORMAL, offset);
+        assert_eq!(events[0].at, unix(2026, 11, 1, 0, 0));
+        assert_eq!(events[1].at, unix(2026, 11, 1, 13, 0));
+    }
+
+    #[test]
+    fn fixed_day_may_run_past_midnight() {
+        let night_shift = Source::Fixed { rise: 16 * 60, set: 8 * 60 };
+        let light = |hh| super::daylight(unix(2026, 12, 17, hh, 0), night_shift, |_| 0.0, WINDOW);
+        assert_eq!([light(0), light(6), light(12), light(18), light(23)], [1.0, 1.0, 0.0, 1.0, 1.0]);
+        let events = super::upcoming(unix(2026, 12, 17, 12, 0), night_shift, |_| 0.0);
+        assert_eq!(events[0], Event { at: unix(2026, 12, 17, 16, 0), kind: Sun::Sunrise });
+        assert_eq!(events[1], Event { at: unix(2026, 12, 18, 8, 0), kind: Sun::Sunset });
     }
 
     #[test]

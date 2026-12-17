@@ -7,19 +7,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::color::{NEUTRAL, WARMEST};
+use crate::solar::Source;
 
 pub const TEMPLATE: &str = r#"# Night Light settings. Changes are picked up shortly after you save.
 
-# Your location in decimal degrees. North and east are positive, south and west are negative.
-# The tint stays off until both are set. Remove the leading # and use your own values.
+# Optional: your location in decimal degrees, to follow the real sunrise and sunset.
+# North and east are positive, south and west are negative.
+# Remove the leading # and use your own values.
 # lat = 51.4779
 # lon = 0.0
+
+# Sunrise and sunset when there is no location, as 24-hour local times.
+sunrise = "07:00"
+sunset = "19:00"
+
+# Use false to follow the two times above even when a location is set.
+use_location = true
 
 # Colour temperatures in Kelvin. Lower is warmer; 6500 is no tint.
 day_kelvin = 6500
 night_kelvin = 3400
 
-# Length of the fade, centred on sunset and sunrise.
+# Length of the fade in minutes, centred on sunset and sunrise. 0 switches at once.
 transition_minutes = 45
 
 # Remove the tint while a fullscreen app or game is in front.
@@ -42,6 +51,10 @@ pub struct Hotkey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub location: Option<(f64, f64)>,
+    pub use_location: bool,
+    /// Minutes after midnight, local time.
+    pub sunrise: u32,
+    pub sunset: u32,
     pub day_kelvin: u32,
     pub night_kelvin: u32,
     pub transition_minutes: u32,
@@ -54,12 +67,24 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             location: None,
+            use_location: true,
+            sunrise: 7 * 60,
+            sunset: 19 * 60,
             day_kelvin: NEUTRAL,
             night_kelvin: 3400,
             transition_minutes: 45,
             pause_fullscreen: true,
             fullscreen_ignore: Vec::new(),
             hotkey: parse_hotkey("Ctrl+Alt+Shift+N").ok().flatten(),
+        }
+    }
+}
+
+impl Config {
+    pub fn source(&self) -> Source {
+        match self.location {
+            Some((lat, lon)) if self.use_location => Source::Location(lat, lon),
+            _ => Source::Fixed { rise: self.sunrise, set: self.sunset },
         }
     }
 }
@@ -78,6 +103,30 @@ fn whole(key: &str, v: &Value, min: u32, max: u32) -> Result<u32, String> {
         .ok_or(format!("{key} must be a whole number from {min} to {max}"))
 }
 
+fn yes_no(key: &str, v: &Value) -> Result<bool, String> {
+    v.as_bool().ok_or(format!("{key} must be true or false"))
+}
+
+/// "19:30" as minutes after midnight.
+fn time(key: &str, v: &Value) -> Result<u32, String> {
+    let part = |s: &str, max: u32| {
+        let digits = s.bytes().all(|b| b.is_ascii_digit());
+        s.parse::<u32>().ok().filter(|n| digits && *n <= max)
+    };
+    let minutes = match v {
+        Value::String(s) => s
+            .split_once(':')
+            .filter(|(_, m)| m.len() == 2)
+            .and_then(|(h, m)| Some(part(h, 23)? * 60 + part(m, 59)?)),
+        // TOML has its own time type, for a time written without quotes.
+        Value::Datetime(d) if d.date.is_none() && d.offset.is_none() => {
+            d.time.map(|t| t.hour as u32 * 60 + t.minute as u32)
+        }
+        _ => None,
+    };
+    minutes.ok_or(format!("{key} must be a 24-hour time like \"19:30\""))
+}
+
 pub fn parse(text: &str) -> Result<Config, String> {
     let text = text.trim_start_matches('\u{feff}');
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
@@ -93,10 +142,11 @@ pub fn parse(text: &str) -> Result<Config, String> {
             "lon" => lon = Some(number(key, v, -180.0, 180.0)?),
             "day_kelvin" => c.day_kelvin = whole(key, v, WARMEST, NEUTRAL)?,
             "night_kelvin" => c.night_kelvin = whole(key, v, WARMEST, NEUTRAL)?,
-            "transition_minutes" => c.transition_minutes = whole(key, v, 1, 180)?,
-            "pause_fullscreen" => {
-                c.pause_fullscreen = v.as_bool().ok_or("pause_fullscreen must be true or false")?
-            }
+            "transition_minutes" => c.transition_minutes = whole(key, v, 0, 180)?,
+            "use_location" => c.use_location = yes_no(key, v)?,
+            "sunrise" => c.sunrise = time(key, v)?,
+            "sunset" => c.sunset = time(key, v)?,
+            "pause_fullscreen" => c.pause_fullscreen = yes_no(key, v)?,
             "fullscreen_ignore" => {
                 c.fullscreen_ignore = v
                     .as_array()
@@ -115,6 +165,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     };
     if c.night_kelvin > c.day_kelvin {
         return Err("night_kelvin must not be higher than day_kelvin".into());
+    }
+    if c.sunrise == c.sunset {
+        return Err("sunrise and sunset must be different".into());
     }
     Ok(c)
 }
@@ -219,14 +272,24 @@ mod tests {
     fn reads_every_setting() {
         let c = parse(
             "lat = -33\nlon = 151.2\nday_kelvin = 6000\nnight_kelvin = 2700\ntransition_minutes = 30\n\
-             pause_fullscreen = false\nfullscreen_ignore = [\"VLC.exe\"]\nhotkey = \"\"",
+             pause_fullscreen = false\nfullscreen_ignore = [\"VLC.exe\"]\nhotkey = \"\"\n\
+             use_location = false\nsunrise = \"6:05\"\nsunset = \"23:59\"",
         )
         .unwrap();
         assert_eq!(c.location, Some((-33.0, 151.2)));
+        assert_eq!((c.use_location, c.sunrise, c.sunset), (false, 365, 1439));
         assert_eq!((c.day_kelvin, c.night_kelvin, c.transition_minutes), (6000, 2700, 30));
         assert!(!c.pause_fullscreen);
         assert_eq!(c.fullscreen_ignore, ["vlc.exe"]);
         assert_eq!(c.hotkey, None);
+    }
+
+    #[test]
+    fn uses_the_location_only_if_there_is_one_and_it_is_wanted() {
+        let fixed = Source::Fixed { rise: 420, set: 1140 };
+        assert_eq!(parse("").unwrap().source(), fixed);
+        assert_eq!(parse("lat = 1\nlon = 2").unwrap().source(), Source::Location(1.0, 2.0));
+        assert_eq!(parse("lat = 1\nlon = 2\nuse_location = false").unwrap().source(), fixed);
     }
 
     #[test]
@@ -241,8 +304,18 @@ mod tests {
             ("night_kelvin = \"warm\"", "night_kelvin"),
             ("day_kelvin = 7000", "day_kelvin"),
             ("day_kelvin = 3000", "night_kelvin"),
-            ("transition_minutes = 0", "transition_minutes"),
+            ("transition_minutes = -1", "transition_minutes"),
+            ("transition_minutes = 181", "transition_minutes"),
             ("pause_fullscreen = 1", "pause_fullscreen"),
+            ("use_location = \"no\"", "use_location"),
+            ("sunrise = \"24:00\"", "sunrise"),
+            ("sunrise = \"7\"", "sunrise"),
+            ("sunset = \"19:60\"", "sunset"),
+            ("sunset = \"7:5\"", "sunset"),
+            ("sunset = \"7:00 PM\"", "sunset"),
+            ("sunset = \"+7:00\"", "sunset"),
+            ("sunset = 19", "sunset"),
+            ("sunrise = \"19:00\"", "different"),
             ("fullscreen_ignore = [1]", "fullscreen_ignore"),
             ("hotkey = \"Ctrl+Banana\"", "hotkey"),
             ("nigth_kelvin = 3400", "nigth_kelvin"),
@@ -251,6 +324,19 @@ mod tests {
             let e = parse(text).expect_err(text);
             assert!(e.contains(key), "{text:?} gave {e:?}");
         }
+    }
+
+    #[test]
+    fn a_fade_of_zero_minutes_is_allowed() {
+        assert_eq!(parse("transition_minutes = 0").unwrap().transition_minutes, 0);
+    }
+
+    #[test]
+    fn accepts_a_time_without_quotes() {
+        assert_eq!(parse("sunset = 19:30:00").unwrap().sunset, 19 * 60 + 30);
+        assert_eq!(parse("sunset = 19:30").unwrap().sunset, 19 * 60 + 30);
+        assert!(parse("sunset = 2026-12-17").unwrap_err().contains("sunset"));
+        assert!(parse("sunset = 2026-12-17T19:30:00Z").unwrap_err().contains("sunset"));
     }
 
     #[test]

@@ -1,14 +1,13 @@
 //! Tray icon, balloon messages, menu contents and the text they show.
 
-use windows::Win32::Foundation::{FILETIME, HWND, SYSTEMTIME};
-use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCSTR, PCWSTR, w};
 
+use crate::clock;
 use crate::schedule::Status;
 use crate::solar::{Event, Sun};
 
@@ -24,6 +23,13 @@ pub const PAUSE_60: u32 = 11;
 pub const PAUSE_SUNRISE: u32 = 12;
 pub const RESUME: u32 = 13;
 pub const WARMTH: u32 = 6;
+pub const FOLLOW_LOCATION: u32 = 7;
+pub const FOLLOW_TIMES: u32 = 8;
+/// A time in the Sunrise or Sunset menu has one of these plus its minutes after midnight.
+pub const SUNRISE: u32 = 2000;
+pub const SUNSET: u32 = 4000;
+/// A length in the Fade menu has this plus its minutes.
+pub const FADE: u32 = 6000;
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -37,27 +43,9 @@ fn copy_text(to: &mut [u16], s: &str) {
     }
 }
 
-/// Local clock time in the user's own 12 or 24 hour format.
-pub fn clock(unix: f64) -> String {
-    let ticks = (unix * 1e7) as u64 + 116_444_736_000_000_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    let mut buf = [0u16; 32];
-    let len = unsafe {
-        let converted = FileTimeToSystemTime(&ft, &mut utc)
-            .and_then(|()| SystemTimeToTzSpecificLocalTime(None, &utc, &mut local));
-        if converted.is_err() {
-            return "unknown time".into();
-        }
-        GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&local), PCWSTR::null(), Some(&mut buf))
-    };
-    String::from_utf16_lossy(&buf[..(len.max(1) - 1) as usize])
-}
-
 /// For example "3400K - sunrise 07:12" or "6500K (off) - sunset 17:32".
 pub fn headline(kelvin: u32, status: Status, next: Option<Event>, clock: impl Fn(f64) -> String) -> String {
     let note = match status {
-        Status::NoLocation => return "Set lat and lon in config.toml".into(),
         Status::Active => String::new(),
         Status::Off => " (off)".into(),
         Status::Paused(until) => format!(" (paused until {})", clock(until)),
@@ -71,6 +59,16 @@ pub fn headline(kelvin: u32, status: Status, next: Option<Event>, clock: impl Fn
     format!("{kelvin}K{note} - {sun}")
 }
 
+fn fade_name(minutes: u32) -> String {
+    match minutes {
+        0 => "Instant".into(),
+        1 => "1 minute".into(),
+        60 => "1 hour".into(),
+        m if m % 60 == 0 => format!("{} hours", m / 60),
+        m => format!("{m} minutes"),
+    }
+}
+
 /// Everything the menu needs, gathered before it opens.
 pub struct MenuState {
     pub headline: String,
@@ -78,6 +76,10 @@ pub struct MenuState {
     pub limit: Option<u32>,
     pub untintable: usize,
     pub has_location: bool,
+    pub follows_location: bool,
+    pub sunrise: u32,
+    pub sunset: u32,
+    pub fade: u32,
     pub on: bool,
     pub paused: bool,
     pub can_pause_to_sunrise: bool,
@@ -136,7 +138,7 @@ pub fn build_menu(s: &MenuState) -> windows::core::Result<HMENU> {
         add(menu, TOGGLE, &format!("On{hotkey}"), s.on, true)?;
 
         let pause = CreatePopupMenu()?;
-        let can_pause = s.has_location && (s.on || s.paused);
+        let can_pause = s.on || s.paused;
         if s.paused {
             add(pause, RESUME, "Resume now", false, true)?;
             line(pause)?;
@@ -145,6 +147,32 @@ pub fn build_menu(s: &MenuState) -> windows::core::Result<HMENU> {
         add(pause, PAUSE_60, "1 hour", false, can_pause)?;
         add(pause, PAUSE_SUNRISE, "Until sunrise", false, can_pause && s.can_pause_to_sunrise)?;
         submenu(menu, "Pause", pause)?;
+
+        let schedule = CreatePopupMenu()?;
+        if s.has_location {
+            add(schedule, FOLLOW_LOCATION, "Sunrise and sunset at my location", s.follows_location, true)?;
+        } else {
+            add(schedule, OPEN_CONFIG, "Add my location...", false, true)?;
+        }
+        let times = format!("Day from {} to {}", clock::of_day(s.sunrise), clock::of_day(s.sunset));
+        add(schedule, FOLLOW_TIMES, &times, !s.follows_location, true)?;
+        line(schedule)?;
+        let sides = [("Set sunrise", SUNRISE, s.sunrise, 4..10), ("Set sunset", SUNSET, s.sunset, 16..24)];
+        for (name, id, now, hours) in sides {
+            let list = CreatePopupMenu()?;
+            for minutes in hours.flat_map(|h| [h * 60, h * 60 + 30]) {
+                add(list, id + minutes, &clock::of_day(minutes), minutes == now, true)?;
+            }
+            line(list)?;
+            add(list, OPEN_CONFIG, "Another time...", false, true)?;
+            submenu(schedule, name, list)?;
+        }
+        let fade = CreatePopupMenu()?;
+        for minutes in [0, 5, 15, 30, 45, 60, 90, 120] {
+            add(fade, FADE + minutes, &fade_name(minutes), minutes == s.fade, true)?;
+        }
+        submenu(schedule, &format!("Fade ({})", fade_name(s.fade)), fade)?;
+        submenu(menu, "Schedule", schedule)?;
 
         add(menu, WARMTH, &format!("Night warmth ({}K)...", s.night_kelvin), false, true)?;
         add(menu, FULLSCREEN, "Pause for fullscreen apps", s.pause_fullscreen, true)?;
@@ -294,7 +322,12 @@ mod tests {
         assert_eq!(headline(6500, Status::Paused(8.0), set, t), "6500K (paused until <8>) - sunset <9>");
         assert_eq!(headline(6500, Status::Fullscreen, rise, t), "6500K (fullscreen app) - sunrise <7>");
         assert_eq!(headline(6500, Status::Active, None, t), "6500K - no sunrise or sunset soon");
-        assert_eq!(headline(6500, Status::NoLocation, None, t), "Set lat and lon in config.toml");
+    }
+
+    #[test]
+    fn fade_names() {
+        let names = [0, 1, 5, 60, 90, 120].map(fade_name);
+        assert_eq!(names, ["Instant", "1 minute", "5 minutes", "1 hour", "90 minutes", "2 hours"]);
     }
 
     #[test]
@@ -304,11 +337,6 @@ mod tests {
         assert_eq!(buf, ['a' as u16, 'b' as u16, 'c' as u16, 0]);
         copy_text(&mut buf, "x");
         assert_eq!(buf, ['x' as u16, 0, 0, 0]);
-    }
-
-    #[test]
-    fn clock_formats_a_time() {
-        assert!(clock(1_797_465_600.0).contains(|c: char| c.is_ascii_digit()));
     }
 
     #[test]

@@ -35,7 +35,7 @@ jobs:
           $notes = @(
             'Download `night_light.exe`, put it anywhere and run it. Nothing needs installing.'
             ''
-            'On the first run, set `lat` and `lon` in the file that opens. Then click the moon in the system tray.'
+            'It warms the screen from 7 pm to 7 am. Click the moon in the system tray to change the times, the fade and the warmth, or to add your location.'
             ''
             'The exe is not code-signed, so Windows may warn you before running it. GitHub built it from the source of this tag.'
             ''

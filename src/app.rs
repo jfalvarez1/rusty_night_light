@@ -24,7 +24,7 @@ use crate::gamma::{self, Gamma};
 use crate::guard::Guard;
 use crate::schedule::{self, Controls, Status};
 use crate::tray::{self, MenuState, Tray, WM_TRAY, wide};
-use crate::{fullscreen, slider, solar};
+use crate::{clock, fullscreen, slider, solar};
 
 const MUTEX: PCWSTR = w!("Local\\NightLightTray");
 const CLASS: PCWSTR = w!("NightLightTray");
@@ -74,6 +74,8 @@ struct App {
     /// Shown instead of the schedule while the warmth slider is open.
     preview: Option<u32>,
     polling: bool,
+    /// Milliseconds between looks at the clock.
+    tick: u32,
     hotkey: Option<Hotkey>,
     tray: Tray,
 }
@@ -106,12 +108,13 @@ impl App {
             cfg: Config::default(),
             problem: None,
             controls: Controls { enabled: true, pause_until: None, fullscreen: false },
-            status: Status::NoLocation,
+            status: Status::Active,
             shown: gamma.shown(),
             gamma,
             fade: None,
             preview: None,
             polling: false,
+            tick: 0,
             hotkey: None,
             tray: Tray::new(hwnd),
         };
@@ -163,10 +166,20 @@ impl App {
         }
     }
 
-    fn save(&mut self, key: &str, value: &str) {
-        match config::save_value(&self.path, key, value) {
+    fn save(&mut self, key: &str, value: &str) -> bool {
+        let saved = config::save_value(&self.path, key, value);
+        match &saved {
             Ok(()) => self.load_config(),
             Err(e) => self.tray.say(&format!("Could not save config.toml: {e}")),
+        }
+        saved.is_ok()
+    }
+
+    fn set_tick(&mut self, seconds: f64) {
+        let ms = (seconds * 1000.0).ceil() as u32;
+        if ms != self.tick {
+            self.tick = ms;
+            unsafe { SetCoalescableTimer(Some(self.hwnd), TICK, ms, None, ms / 6) };
         }
     }
 
@@ -190,16 +203,20 @@ impl App {
         }
         let now = now();
         self.controls.pause_until = self.controls.paused(now);
-        let scheduled = schedule::scheduled(now, &self.cfg);
+        let scheduled = schedule::scheduled(now, &self.cfg, clock::utc_offset);
         let watch = self.cfg.pause_fullscreen
             && self.controls.enabled
             && self.controls.pause_until.is_none()
-            && scheduled.is_some_and(|k| k < NEUTRAL);
+            && scheduled < NEUTRAL;
         self.set_polling(watch);
         self.controls.fullscreen = watch && fullscreen::active(&self.cfg.fullscreen_ignore);
 
         let (goal, status) = schedule::resolve(now, scheduled, &self.controls);
         self.status = status;
+        self.set_tick(match status {
+            Status::Active => schedule::pace(now, &self.cfg, clock::utc_offset),
+            _ => schedule::RELAXED,
+        });
         self.go_to(self.preview.unwrap_or(goal), force);
         let text = self.headline(goal);
         self.tray.update(status == Status::Active, text);
@@ -265,12 +282,9 @@ impl App {
     }
 
     fn headline(&self, goal: u32) -> String {
-        if self.problem.is_some() && self.status == Status::NoLocation {
-            return "config.toml has a mistake".into();
-        }
-        let next = self.cfg.location.and_then(|(lat, lon)| solar::upcoming(now(), lat, lon).first().copied());
+        let next = solar::upcoming(now(), self.cfg.source(), clock::utc_offset).first().copied();
         let kelvin = goal.max(self.gamma.limit().unwrap_or(0));
-        tray::headline(kelvin, self.status, next, tray::clock)
+        tray::headline(kelvin, self.status, next, clock::at)
     }
 
     fn displays_changed(&mut self) {
@@ -290,12 +304,31 @@ impl App {
             limit: self.gamma.limit(),
             untintable: self.gamma.untintable(),
             has_location: self.cfg.location.is_some(),
+            follows_location: self.cfg.location.is_some() && self.cfg.use_location,
+            sunrise: self.cfg.sunrise,
+            sunset: self.cfg.sunset,
+            fade: self.cfg.transition_minutes,
             on: self.controls.enabled && !paused,
             paused,
-            can_pause_to_sunrise: schedule::sunrise_pause_end(now(), &self.cfg).is_some(),
+            can_pause_to_sunrise: schedule::sunrise_pause_end(now(), &self.cfg, clock::utc_offset).is_some(),
             night_kelvin: self.cfg.night_kelvin,
             pause_fullscreen: self.cfg.pause_fullscreen,
             hotkey: self.hotkey.as_ref().map(|h| h.text.clone()),
+        }
+    }
+
+    /// Without a location there is no choice to save, and a saved "no" would ignore one added later.
+    fn follow_location(&mut self, yes: bool) {
+        if self.cfg.location.is_some() && self.cfg.use_location != yes {
+            self.save("use_location", if yes { "true" } else { "false" });
+        }
+        self.update(false);
+    }
+
+    /// Choosing a time also switches to the chosen times.
+    fn set_time(&mut self, key: &str, minutes: u32) {
+        if self.save(key, &format!("\"{:02}:{:02}\"", minutes / 60, minutes % 60)) {
+            self.follow_location(false);
         }
     }
 
@@ -336,11 +369,21 @@ fn command(hwnd: HWND, id: u32, at: (i32, i32)) {
         tray::PAUSE_15 => _ = with_app(hwnd, |a| a.pause(Some(now() + 15.0 * 60.0))),
         tray::PAUSE_60 => _ = with_app(hwnd, |a| a.pause(Some(now() + 3600.0))),
         tray::PAUSE_SUNRISE => {
-            _ = with_app(hwnd, |a| a.pause(schedule::sunrise_pause_end(now(), &a.cfg)))
+            _ = with_app(hwnd, |a| a.pause(schedule::sunrise_pause_end(now(), &a.cfg, clock::utc_offset)))
         }
         tray::FULLSCREEN => {
             _ = with_app(hwnd, |a| {
                 a.save("pause_fullscreen", if a.cfg.pause_fullscreen { "false" } else { "true" });
+                a.update(false);
+            })
+        }
+        tray::FOLLOW_LOCATION => _ = with_app(hwnd, |a| a.follow_location(true)),
+        tray::FOLLOW_TIMES => _ = with_app(hwnd, |a| a.follow_location(false)),
+        tray::SUNRISE..tray::SUNSET => _ = with_app(hwnd, |a| a.set_time("sunrise", id - tray::SUNRISE)),
+        tray::SUNSET..tray::FADE => _ = with_app(hwnd, |a| a.set_time("sunset", id - tray::SUNSET)),
+        tray::FADE.. => {
+            _ = with_app(hwnd, |a| {
+                a.save("transition_minutes", &(id - tray::FADE).to_string());
                 a.update(false);
             })
         }
@@ -540,14 +583,14 @@ pub fn run(guard: u32) -> Result<(), String> {
         tray::use_dark_menus();
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let hwnd = create_window().map_err(|e| e.message())?;
-        let mut app = App::new(hwnd, path.clone());
+        let mut app = App::new(hwnd, path);
         app.update(false);
-        if app.cfg.location.is_none() && app.problem.is_none() {
-            app.tray.say("Set lat and lon in config.toml to start.");
+        if first_run {
+            let (set, rise) = (clock::of_day(app.cfg.sunset), clock::of_day(app.cfg.sunrise));
+            app.tray.say(&format!("Warming the screen from {set} to {rise}. Click the moon to change that."));
         }
         APP.with(|cell| *cell.borrow_mut() = Some(app));
 
-        SetCoalescableTimer(Some(hwnd), TICK, 30_000, None, 5_000);
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT,
         );
@@ -555,10 +598,6 @@ pub fn run(guard: u32) -> Result<(), String> {
         let _ = RegisterPowerSettingNotification(
             HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE,
         );
-        if first_run {
-            open_in_editor(hwnd, &path);
-        }
-
         let mut msg = MSG::default();
         loop {
             guard.ensure();

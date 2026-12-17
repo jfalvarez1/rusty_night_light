@@ -1,6 +1,6 @@
 [package]
 name = "night_light"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Tiny offline blue light filter for the Windows 11 system tray"
 license = "MIT"

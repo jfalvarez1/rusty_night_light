@@ -1,8 +1,9 @@
 # Night Light
 
 A tiny blue light filter for Windows 11, written in Rust. It sits in the system tray, warms the screen
-after sunset and returns it to normal after sunrise. It works out sunset and sunrise from your
-coordinates, with no network access and no Windows location service.
+after sunset and returns it to normal after sunrise. It works straight away with day from 07:00 to 19:00.
+Set your own times, or add your coordinates to follow the real sun, with no network access and no
+Windows location service.
 
 ![The night warmth slider, set to 3400K](docs/slider.png)
 
@@ -11,8 +12,8 @@ It changes the graphics card's gamma ramp rather than drawing an overlay, so bla
 ## Download
 
 Get `night_light.exe` from the [latest release](https://github.com/jfalvarez1/rusty_night_light/releases/latest),
-put it anywhere and run it. Nothing needs installing. The first run creates `config.toml` and opens it in
-Notepad. The tint stays off until you set `lat` and `lon`.
+put it anywhere and run it. Nothing needs installing. No window opens: look for the moon in the system
+tray, which may be behind the `^` arrow.
 
 The exe is not code-signed, so Windows may warn you before running it. GitHub builds it from this source
 and the release notes give its SHA-256. It has not been tested on Windows 10.
@@ -39,8 +40,17 @@ Run `--install-startup` again if you move the exe.
 ## Tray menu
 
 Left-click or right-click the moon. It is amber while the schedule is in charge, and grey while the
-tint is off, paused or waiting for a location. `Ctrl+Alt+Shift+N` turns the tint on or off. If it is
-paused, the shortcut resumes it.
+tint is off or paused. `Ctrl+Alt+Shift+N` turns the tint on or off. If it is paused, the shortcut
+resumes it.
+
+"Schedule" sets when the tint comes and goes:
+
+- **Sunrise and sunset at my location** follows the real sun. It appears once `lat` and `lon` are set;
+  until then, "Add my location" opens `config.toml`.
+- **Day from ... to ...** uses the same two times every day. "Set sunrise" and "Set sunset" change them,
+  and choosing a time switches to this. For a time that is not listed, edit `config.toml`.
+- **Fade** is how gradual the change is, from instant to 2 hours. Half of it falls before the sunrise or
+  sunset time and half after.
 
 "Until sunrise" lasts until the morning fade has finished, so the tint does not come back briefly.
 
@@ -60,10 +70,12 @@ has a mistake, the app keeps the previous settings and shows the problem in the 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `lat`, `lon` | not set | Decimal degrees. South and west are negative |
+| `lat`, `lon` | not set | Optional. Decimal degrees. South and west are negative |
+| `sunrise`, `sunset` | `"07:00"`, `"19:00"` | 24-hour local times, used when there is no location |
+| `use_location` | true | `false` uses those two times even when a location is set |
 | `day_kelvin` | 6500 | Daytime temperature, 1000 to 6500. 6500 is no tint |
 | `night_kelvin` | 3400 | Night temperature, 1000 to 6500 |
-| `transition_minutes` | 45 | Length of the fade, centred on sunset and sunrise (1 to 180) |
+| `transition_minutes` | 45 | Length of the fade, centred on sunset and sunrise (0 to 180). 0 is instant |
 | `pause_fullscreen` | true | Remove the tint while a fullscreen app is showing |
 | `fullscreen_ignore` | `[]` | Fullscreen apps that keep the tint, such as `["vlc.exe"]` |
 | `hotkey` | `Ctrl+Alt+Shift+N` | Letters, digits or F1 to F24 with Ctrl, Alt, Shift or Win. `""` for none |
@@ -105,11 +117,11 @@ Both processes together, on Windows 11 build 26300 with one 2560x1440 display, 2
 
 | State | Private working set | CPU time |
 |---|---|---|
-| Idle, day | 2.69 MB | 0 ms in 60 s |
-| Idle, tinted | 2.79 MB | 0 ms in 120 s |
-| After opening the menu five times | 2.98 MB | 0 ms in 20 s |
-| After using the slider five times as well | 3.11 MB | 0 ms in 20 s |
-| After 40 display changes as well | 3.22 MB | 0 ms in 10 s |
+| Idle, day | 2.71 MB | 0 ms in 60 s |
+| Idle, tinted | 2.82 MB | 0 ms in 120 s |
+| After opening the menu five times | 3.03 MB | 0 ms in 20 s |
+| After using the slider five times as well | 3.21 MB | 16 ms in 20 s |
+| After 40 display changes as well | 3.21 MB | 0 ms in 10 s |
 
 Total working set is higher (about 21 MB idle) because it counts Windows DLLs shared with every other
 program. Windows counts CPU time in steps of about 16 ms, so 0 means less than one step.
@@ -132,6 +144,7 @@ program. Windows counts CPU time in steps of about 16 ms, so 0 means less than o
 |---|---|
 | `solar.rs`, `color.rs`, `schedule.rs` | Sun times, Kelvin to ramp, and what to show when. No Windows calls |
 | `config.rs` | Reading, checking and editing `config.toml` |
+| `clock.rs` | Local time and the 12 or 24 hour clock |
 | `gamma.rs` | Writing and verifying ramps, HDR check, crash restore |
 | `slider.rs` | The warmth slider window |
 | `guard.rs` | The second process |
