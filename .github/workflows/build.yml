@@ -6,14 +6,17 @@ on:
     branches: [main]
     tags: ["v*"]
 
+# Building runs code from the dependencies, so that job can only read. Actions are pinned to exact commits.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Check the exe starts and needs no extra runtime
@@ -26,12 +29,34 @@ jobs:
           "{0:N0} bytes, SHA-256 {1}" -f (Get-Item $exe).Length, (Get-FileHash $exe).Hash
       - name: Collect third-party licences
         run: .\.github\third-party-licenses.ps1 -Out "$PWD\target\third-party-licenses.txt"
+      - name: Gather the release files
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\night_light.exe, target\third-party-licenses.txt, LICENSE dist -ErrorAction Stop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: night_light
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: night_light
+          path: dist
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $exe = 'target\release\night_light.exe'
+          $exe = 'dist\night_light.exe'
           $notes = @(
             'Download `night_light.exe`, put it anywhere and run it. Nothing needs installing.'
             ''
@@ -41,4 +66,4 @@ jobs:
             ''
             "SHA-256: ``$((Get-FileHash $exe).Hash.ToLower())``"
           ) -join "`n"
-          gh release create $env:GITHUB_REF_NAME $exe target\third-party-licenses.txt LICENSE --verify-tag --title "Night Light $env:GITHUB_REF_NAME" --notes $notes
+          gh release create $env:GITHUB_REF_NAME $exe dist\third-party-licenses.txt dist\LICENSE --verify-tag --title "Night Light $env:GITHUB_REF_NAME" --notes $notes
