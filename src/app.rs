@@ -24,7 +24,7 @@ use crate::gamma::{self, Gamma};
 use crate::guard::Guard;
 use crate::schedule::{self, Controls, Status};
 use crate::tray::{self, MenuState, Tray, WM_TRAY, wide};
-use crate::{fullscreen, solar};
+use crate::{fullscreen, slider, solar};
 
 const MUTEX: PCWSTR = w!("Local\\NightLightTray");
 const CLASS: PCWSTR = w!("NightLightTray");
@@ -71,6 +71,8 @@ struct App {
     gamma: Gamma,
     shown: u32,
     fade: Option<Fade>,
+    /// Shown instead of the schedule while the warmth slider is open.
+    preview: Option<u32>,
     polling: bool,
     hotkey: Option<Hotkey>,
     tray: Tray,
@@ -108,6 +110,7 @@ impl App {
             shown: gamma.shown(),
             gamma,
             fade: None,
+            preview: None,
             polling: false,
             hotkey: None,
             tray: Tray::new(hwnd),
@@ -197,7 +200,7 @@ impl App {
 
         let (goal, status) = schedule::resolve(now, scheduled, &self.controls);
         self.status = status;
-        self.go_to(goal, force);
+        self.go_to(self.preview.unwrap_or(goal), force);
         let text = self.headline(goal);
         self.tray.update(status == Status::Active, text);
     }
@@ -211,10 +214,35 @@ impl App {
             self.fade = Some(Fade { from: self.shown, to: goal, start: Instant::now() });
             unsafe { SetTimer(Some(self.hwnd), FADE, 30, None) };
         } else {
-            self.end_fade();
-            self.shown = goal;
-            self.gamma.show(goal, force);
+            self.jump_to(goal, force);
         }
+    }
+
+    fn jump_to(&mut self, kelvin: u32, force: bool) {
+        self.end_fade();
+        self.shown = kelvin;
+        self.gamma.show(kelvin, force);
+        slider::show_limit(self.gamma.limit());
+    }
+
+    /// Fades to the first temperature, then follows the slider without delay.
+    fn preview(&mut self, kelvin: u32) {
+        if ENDING.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.preview.replace(kelvin).is_some() {
+            self.jump_to(kelvin, false);
+        } else {
+            self.update(false);
+        }
+    }
+
+    fn end_preview(&mut self, save: u32) {
+        self.preview = None;
+        if save > 0 {
+            self.save("night_kelvin", &save.to_string());
+        }
+        self.update(false);
     }
 
     fn end_fade(&mut self) {
@@ -233,6 +261,7 @@ impl App {
             self.end_fade();
         }
         self.gamma.show(self.shown, false);
+        slider::show_limit(self.gamma.limit());
     }
 
     fn headline(&self, goal: u32) -> String {
@@ -296,11 +325,11 @@ fn open_menu(hwnd: HWND, x: i32, y: i32) {
     });
     MENU_OPEN.store(false, Ordering::Relaxed);
     if let Some(id) = chosen {
-        command(hwnd, id);
+        command(hwnd, id, (x, y));
     }
 }
 
-fn command(hwnd: HWND, id: u32) {
+fn command(hwnd: HWND, id: u32, at: (i32, i32)) {
     match id {
         tray::TOGGLE => _ = with_app(hwnd, App::toggle),
         tray::RESUME => _ = with_app(hwnd, |a| a.pause(None)),
@@ -315,11 +344,14 @@ fn command(hwnd: HWND, id: u32) {
                 a.update(false);
             })
         }
-        k if tray::WARMTHS.contains(&k) => {
-            _ = with_app(hwnd, |a| {
-                a.save("night_kelvin", &k.to_string());
-                a.update(false);
-            })
+        tray::WARMTH => {
+            // Opened outside `with_app`, because the slider calls back into the app.
+            let now = with_app(hwnd, |a| (a.cfg.night_kelvin, a.cfg.day_kelvin, a.gamma.limit()));
+            if let Some((night, day, limit)) = now
+                && let Err(e) = slider::open(hwnd, at, night, day, limit)
+            {
+                with_app(hwnd, |a| a.tray.say(&format!("The slider did not open: {}", e.message())));
+            }
         }
         tray::OPEN_CONFIG => {
             if let Some(path) = with_app(hwnd, |a| a.path.clone()) {
@@ -404,6 +436,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             a.update(false);
         }),
         WM_HOTKEY => _ = with_app(hwnd, App::toggle),
+        slider::WM_PREVIEW => _ = with_app(hwnd, |a| a.preview(wp.0 as u32)),
+        slider::WM_PREVIEW_END => _ = with_app(hwnd, |a| a.end_preview(wp.0 as u32)),
         WM_TRAY => {
             if matches!(lp.0 as u16 as u32, WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT) {
                 open_menu(hwnd, word(wp.0 as isize), word((wp.0 >> 16) as isize));
@@ -503,6 +537,7 @@ pub fn run(guard: u32) -> Result<(), String> {
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        tray::use_dark_menus();
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let hwnd = create_window().map_err(|e| e.message())?;
         let mut app = App::new(hwnd, path.clone());

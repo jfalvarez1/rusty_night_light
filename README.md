@@ -32,6 +32,14 @@ paused, the shortcut resumes it.
 
 "Until sunrise" lasts until the morning fade has finished, so the tint does not come back briefly.
 
+"Night warmth" opens a slider. The screen follows it as you move it, even in daytime or while paused.
+Click away or press Enter to save, or press Esc to cancel; the screen then returns to the schedule.
+The arrow keys, Page Up, Page Down, Home, End and the mouse wheel work too. The slider covers 2000K to
+`day_kelvin`, and the part Windows refuses turns grey once you reach it.
+
+The menu is always dark. Windows has no documented way to ask for that, so a future version of Windows
+may show it light again. The app's few message boxes are still light.
+
 ## Settings
 
 A `config.toml` next to the exe is used if there is one, otherwise `%APPDATA%\NightLight\config.toml`.
@@ -85,10 +93,11 @@ Both processes together, on Windows 11 build 26300 with one 2560x1440 display, 2
 
 | State | Private working set | CPU time |
 |---|---|---|
-| Idle, day | 2.65 MB | 0 ms in 60 s |
-| Idle, tinted | 2.77 MB | 0 ms in 120 s |
-| After opening the menu five times | 3.00 MB | 16 ms in 20 s |
-| After 40 display changes as well | 3.12 MB | 0 ms in 10 s |
+| Idle, day | 2.66 MB | 0 ms in 60 s |
+| Idle, tinted | 2.82 MB | 16 ms in 120 s |
+| After opening the menu five times | 3.02 MB | 0 ms in 20 s |
+| After using the slider five times as well | 3.16 MB | 31 ms in 20 s |
+| After 40 display changes as well | 3.18 MB | 0 ms in 10 s |
 
 Total working set is higher (about 21 MB idle) because it counts Windows DLLs shared with every other
 program. Windows counts CPU time in steps of about 16 ms, so 0 means less than one step.
@@ -112,6 +121,7 @@ program. Windows counts CPU time in steps of about 16 ms, so 0 means less than o
 | `solar.rs`, `color.rs`, `schedule.rs` | Sun times, Kelvin to ramp, and what to show when. No Windows calls |
 | `config.rs` | Reading, checking and editing `config.toml` |
 | `gamma.rs` | Writing and verifying ramps, HDR check, crash restore |
+| `slider.rs` | The warmth slider window |
 | `guard.rs` | The second process |
 | `fullscreen.rs`, `tray.rs`, `startup.rs` | Fullscreen check, tray icon and menu, start with Windows |
 | `app.rs`, `main.rs` | Hidden window and message loop, command line |

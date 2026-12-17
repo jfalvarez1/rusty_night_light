@@ -7,6 +7,7 @@ mod fullscreen;
 mod gamma;
 mod guard;
 mod schedule;
+mod slider;
 mod solar;
 mod startup;
 mod tray;

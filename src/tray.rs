@@ -2,11 +2,12 @@
 
 use windows::Win32::Foundation::{FILETIME, HWND, SYSTEMTIME};
 use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR, w};
 
 use crate::schedule::Status;
 use crate::solar::{Event, Sun};
@@ -22,8 +23,7 @@ pub const PAUSE_15: u32 = 10;
 pub const PAUSE_60: u32 = 11;
 pub const PAUSE_SUNRISE: u32 = 12;
 pub const RESUME: u32 = 13;
-/// Menu ids for warmth presets are the temperatures themselves.
-pub const WARMTHS: [u32; 4] = [2700, 3000, 3400, 4000];
+pub const WARMTH: u32 = 6;
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -86,6 +86,21 @@ pub struct MenuState {
     pub hotkey: Option<String>,
 }
 
+/// Windows has no documented call for dark menus. These two uxtheme exports have numbers but no names;
+/// if a future Windows drops them, the menu is light again.
+pub fn use_dark_menus() {
+    const FORCE_DARK: i32 = 2;
+    unsafe {
+        let Ok(theme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+        let export = |number: usize| GetProcAddress(theme, PCSTR(number as *const u8));
+        if let (Some(set_app_mode), Some(refresh_menus)) = (export(135), export(136)) {
+            let set_app_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_app_mode);
+            set_app_mode(FORCE_DARK);
+            refresh_menus();
+        }
+    }
+}
+
 pub fn build_menu(s: &MenuState) -> windows::core::Result<HMENU> {
     let add = |menu: HMENU, id: u32, text: &str, checked: bool, enabled: bool| unsafe {
         let mut flags = MF_STRING;
@@ -131,12 +146,7 @@ pub fn build_menu(s: &MenuState) -> windows::core::Result<HMENU> {
         add(pause, PAUSE_SUNRISE, "Until sunrise", false, can_pause && s.can_pause_to_sunrise)?;
         submenu(menu, "Pause", pause)?;
 
-        let warmth = CreatePopupMenu()?;
-        for k in WARMTHS {
-            add(warmth, k, &format!("{k}K"), k == s.night_kelvin, true)?;
-        }
-        submenu(menu, "Night warmth", warmth)?;
-
+        add(menu, WARMTH, &format!("Night warmth ({}K)...", s.night_kelvin), false, true)?;
         add(menu, FULLSCREEN, "Pause for fullscreen apps", s.pause_fullscreen, true)?;
         line(menu)?;
         add(menu, OPEN_CONFIG, "Open config.toml", false, true)?;

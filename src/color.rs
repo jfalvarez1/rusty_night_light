@@ -16,13 +16,15 @@ fn helland(kelvin: f64) -> [f64; 3] {
     [1.0, (green / 255.0).clamp(0.0, 1.0), (blue / 255.0).clamp(0.0, 1.0)]
 }
 
-pub fn ramp(kelvin: u32) -> Ramp {
-    let want = helland(kelvin.clamp(WARMEST, NEUTRAL) as f64);
+/// How much of each channel is left at `kelvin`, relative to 6500K.
+pub fn strengths(kelvin: f64) -> [f64; 3] {
+    let want = helland(kelvin.clamp(WARMEST as f64, NEUTRAL as f64));
     let white = helland(NEUTRAL as f64);
-    std::array::from_fn(|ch| {
-        let strength = want[ch] / white[ch];
-        std::array::from_fn(|i| (i as f64 * 257.0 * strength).round() as u16)
-    })
+    std::array::from_fn(|ch| want[ch] / white[ch])
+}
+
+pub fn ramp(kelvin: u32) -> Ramp {
+    strengths(kelvin as f64).map(|s| std::array::from_fn(|i| (i as f64 * 257.0 * s).round() as u16))
 }
 
 pub fn same(a: &Ramp, b: &Ramp, tolerance: u16) -> bool {
