@@ -2,7 +2,9 @@
 name = "night_light"
 version = "0.1.0"
 edition = "2024"
-description = "Tiny offline sunrise/sunset night light for the Windows 11 system tray"
+description = "Tiny offline blue light filter for the Windows 11 system tray"
+license = "MIT"
+repository = "https://github.com/jfalvarez1/rusty_night_light"
 publish = false
 
 [dependencies]

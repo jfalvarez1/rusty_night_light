@@ -1,0 +1,44 @@
+name: Build
+
+# Every push is built and tested. A version tag such as v0.1.0 also publishes a release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Check the exe starts and needs no extra runtime
+        run: |
+          $exe = 'target\release\night_light.exe'
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          if ($text -match '(?i)vcruntime\d+\.dll|api-ms-win-crt') { throw 'the exe needs the Visual C++ runtime' }
+          $p = Start-Process $exe '--help' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "--help exited with $($p.ExitCode)" }
+          "{0:N0} bytes, SHA-256 {1}" -f (Get-Item $exe).Length, (Get-FileHash $exe).Hash
+      - name: Collect third-party licences
+        run: .\.github\third-party-licenses.ps1 -Out "$PWD\target\third-party-licenses.txt"
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = 'target\release\night_light.exe'
+          $notes = @(
+            'Download `night_light.exe`, put it anywhere and run it. Nothing needs installing.'
+            ''
+            'On the first run, set `lat` and `lon` in the file that opens. Then click the moon in the system tray.'
+            ''
+            'The exe is not code-signed, so Windows may warn you before running it. GitHub built it from the source of this tag.'
+            ''
+            "SHA-256: ``$((Get-FileHash $exe).Hash.ToLower())``"
+          ) -join "`n"
+          gh release create $env:GITHUB_REF_NAME $exe target\third-party-licenses.txt LICENSE --verify-tag --title "Night Light $env:GITHUB_REF_NAME" --notes $notes

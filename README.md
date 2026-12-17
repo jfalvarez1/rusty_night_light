@@ -1,19 +1,31 @@
 # Night Light
 
-A tiny Windows 11 tray app that warms the screen after sunset and returns it to normal after
-sunrise. It works out sunset and sunrise from your coordinates, with no network access and no
-Windows location service.
+A tiny blue light filter for Windows 11, written in Rust. It sits in the system tray, warms the screen
+after sunset and returns it to normal after sunrise. It works out sunset and sunrise from your
+coordinates, with no network access and no Windows location service.
+
+![The night warmth slider, set to 3400K](docs/slider.png)
 
 It changes the graphics card's gamma ramp rather than drawing an overlay, so black stays black.
 
-## Build and run
+## Download
+
+Get `night_light.exe` from the [latest release](https://github.com/jfalvarez1/rusty_night_light/releases/latest),
+put it anywhere and run it. Nothing needs installing. The first run creates `config.toml` and opens it in
+Notepad. The tint stays off until you set `lat` and `lon`.
+
+The exe is not code-signed, so Windows may warn you before running it. GitHub builds it from this source
+and the release notes give its SHA-256. It has not been tested on Windows 10.
+
+## Build it yourself
 
 ```powershell
 cargo build --release
 ```
 
-The result is one file, `target\release\night_light.exe`. Copy it anywhere and run it. The first run
-creates `config.toml` and opens it in Notepad. The tint stays off until you set `lat` and `lon`.
+The result is one file, `target\release\night_light.exe`.
+
+## Commands
 
 | Command | Effect |
 |---|---|
@@ -127,4 +139,8 @@ program. Windows counts CPU time in steps of about 16 ms, so 0 means less than o
 | `app.rs`, `main.rs` | Hidden window and message loop, command line |
 
 `cargo test` checks the sun times against US Naval Observatory data and the gamma logic against a
-fake driver.
+fake driver. Pushing a tag such as `v0.1.0` makes GitHub build, test and publish a release.
+
+## Licence
+
+[MIT](LICENSE). Each release also lists the licences of the Rust crates it includes.
