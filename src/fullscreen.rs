@@ -9,11 +9,33 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PWSTR};
 
-/// `ignore` holds lowercase exe names that keep the tint.
-pub fn active(ignore: &[String]) -> bool {
-    let state = unsafe { SHQueryUserNotificationState() };
-    matches!(state, Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN))
-        && (ignore.is_empty() || should_pause(&fullscreen_exes(), ignore))
+/// A window and the process that owns it. Both must match, because Windows reuses process numbers.
+type Owned = (HWND, u32);
+
+/// The fullscreen apps seen at the last check, with their exe names.
+#[derive(Default)]
+pub struct Fullscreen {
+    known: Vec<(Owned, Option<String>)>,
+}
+
+impl Fullscreen {
+    /// `ignore` holds lowercase exe names that keep the tint. Without any, no process is opened.
+    pub fn active(&mut self, ignore: &[String]) -> bool {
+        let state = unsafe { SHQueryUserNotificationState() };
+        matches!(state, Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN))
+            && (ignore.is_empty() || should_pause(&self.names(fullscreen_windows(), exe_name), ignore))
+    }
+
+    /// Looks up only the apps that were not there at the last check, so a game is not opened again and
+    /// again. A failed lookup is remembered too, as a protected game would refuse every time.
+    fn names(&mut self, windows: Vec<Owned>, look_up: impl Fn(u32) -> Option<String>) -> Vec<Option<String>> {
+        let known = windows.into_iter().map(|w| match self.known.iter().find(|(k, _)| *k == w) {
+            Some(same) => same.clone(),
+            None => (w, look_up(w.1)),
+        });
+        self.known = known.collect();
+        self.known.iter().map(|(_, name)| name.clone()).collect()
+    }
 }
 
 /// Pauses unless every fullscreen app found is on the ignore list.
@@ -21,9 +43,9 @@ fn should_pause(exes: &[Option<String>], ignore: &[String]) -> bool {
     exes.is_empty() || exes.iter().any(|e| e.as_ref().is_none_or(|name| !ignore.contains(name)))
 }
 
-/// Owners of the windows that fill a display. A fullscreen window need not have the focus, for
+/// The windows that fill a display. A fullscreen window need not have the focus, for
 /// example a video on one display while the user types on another, so each display is checked.
-fn fullscreen_exes() -> Vec<Option<String>> {
+fn fullscreen_windows() -> Vec<Owned> {
     unsafe extern "system" fn on_monitor(_: HMONITOR, _: HDC, rect: *mut RECT, data: LPARAM) -> BOOL {
         unsafe {
             let found = &mut *(data.0 as *mut Vec<HWND>);
@@ -47,7 +69,7 @@ fn fullscreen_exes() -> Vec<Option<String>> {
             windows.push(GetForegroundWindow());
         }
     }
-    windows.into_iter().map(|w| exe_name(owner(w))).collect()
+    windows.into_iter().map(|w| (w, owner(w))).collect()
 }
 
 fn owner(window: HWND) -> u32 {
@@ -83,6 +105,39 @@ mod tests {
         assert!(should_pause(&[app("vlc.exe"), app("game.exe")], &ignore));
         assert!(should_pause(&[None], &ignore));
         assert!(should_pause(&[], &ignore));
+    }
+
+    /// Runs the checks in order and returns the process numbers that were looked up.
+    fn looked_up(checks: &[&[(usize, u32)]]) -> Vec<u32> {
+        let (mut f, asked) = (Fullscreen::default(), std::cell::RefCell::new(Vec::new()));
+        for check in checks {
+            let windows = check.iter().map(|(w, pid)| (HWND(*w as *mut _), *pid)).collect();
+            let names = f.names(windows, |pid| {
+                asked.borrow_mut().push(pid);
+                (pid != 13).then(|| format!("{pid}.exe"))
+            });
+            let want: Vec<_> = check.iter().map(|(_, pid)| (*pid != 13).then(|| format!("{pid}.exe"))).collect();
+            assert_eq!(names, want);
+        }
+        asked.into_inner()
+    }
+
+    #[test]
+    fn looks_up_each_app_once() {
+        assert_eq!(looked_up(&[&[(1, 7)], &[(1, 7)], &[(1, 7)]]), [7]);
+        assert_eq!(looked_up(&[&[(1, 7)], &[(1, 7), (2, 8)], &[(2, 8), (1, 7)]]), [7, 8]);
+    }
+
+    #[test]
+    fn does_not_keep_asking_about_an_app_it_may_not_open() {
+        assert_eq!(looked_up(&[&[(1, 13)], &[(1, 13)]]), [13]);
+    }
+
+    #[test]
+    fn never_mixes_up_two_apps() {
+        assert_eq!(looked_up(&[&[(1, 7)], &[(1, 8)]]), [7, 8]);
+        assert_eq!(looked_up(&[&[(1, 7)], &[(2, 7)]]), [7, 7]);
+        assert_eq!(looked_up(&[&[(1, 7)], &[(2, 8)], &[(1, 7)]]), [7, 8, 7]);
     }
 
     #[test]

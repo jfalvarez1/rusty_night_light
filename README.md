@@ -83,6 +83,26 @@ has a mistake, the app keeps the previous settings and shows the problem in the 
 Windows reports games, fullscreen video and other fullscreen apps alike, so all of them pause the
 tint unless you list them.
 
+## Games and anti-cheat
+
+Night Light changes the colours of the display through a standard Windows function. It does not:
+
+- put code into a game, or read or change a game's memory or files
+- use a driver or need administrator rights
+- simulate mouse or keyboard input
+- draw over a game, apart from its own menu and slider when you open them, and Windows notifications
+
+It never opens another program's process unless `fullscreen_ignore` has entries. Then, while the screen is
+tinted, it asks Windows for the exe name of each fullscreen app, once for as long as that app stays in
+front. The access it asks for does not allow reading the app's memory.
+
+**This is not a guarantee.** No anti-cheat maker has approved Night Light, it has not been tested next to
+one, and anti-cheats can make mistakes. Some games also have their own rules about colour tools. In 2023
+the makers of Escape from Tarkov blocked a tool called DWM_lut and
+[said that using similar tools could lead to a ban](https://www.gamepressure.com/newsroom/escape-from-tarkov-devs-threaten-ban-for-tinkering-with-brightnes/zc50cd).
+If in doubt, choose Quit in the menu before you play. Turning the tint off or pausing it leaves the app
+running.
+
 ## Very warm temperatures
 
 Windows refuses very warm gamma ramps by default. On the PC this was built on, 3300K was accepted and

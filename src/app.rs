@@ -20,11 +20,12 @@ use windows::core::{PCWSTR, w};
 
 use crate::color::{self, NEUTRAL};
 use crate::config::{self, Config, Hotkey};
+use crate::fullscreen::Fullscreen;
 use crate::gamma::{self, Gamma};
 use crate::guard::Guard;
 use crate::schedule::{self, Controls, Status};
 use crate::tray::{self, MenuState, Tray, WM_TRAY, wide};
-use crate::{clock, fullscreen, slider, solar};
+use crate::{clock, slider, solar};
 
 const MUTEX: PCWSTR = w!("Local\\NightLightTray");
 const CLASS: PCWSTR = w!("NightLightTray");
@@ -68,6 +69,7 @@ struct App {
     problem: Option<String>,
     controls: Controls,
     status: Status,
+    fullscreen: Fullscreen,
     gamma: Gamma,
     shown: u32,
     fade: Option<Fade>,
@@ -109,6 +111,7 @@ impl App {
             problem: None,
             controls: Controls { enabled: true, pause_until: None, fullscreen: false },
             status: Status::Active,
+            fullscreen: Fullscreen::default(),
             shown: gamma.shown(),
             gamma,
             fade: None,
@@ -209,7 +212,7 @@ impl App {
             && self.controls.pause_until.is_none()
             && scheduled < NEUTRAL;
         self.set_polling(watch);
-        self.controls.fullscreen = watch && fullscreen::active(&self.cfg.fullscreen_ignore);
+        self.controls.fullscreen = watch && self.fullscreen.active(&self.cfg.fullscreen_ignore);
 
         let (goal, status) = schedule::resolve(now, scheduled, &self.controls);
         self.status = status;
